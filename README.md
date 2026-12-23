@@ -43,7 +43,7 @@ generate(model, prompt,
 - RoPE scaling (for exceeding the model's max training-time context length) is implemented, but likely incorrect with KV cache. Be careful if you're using with really long sequences.
 - Imported models are trainable (with Flux), including with low-rank (ie. LoRA) finetuning.
 - Sampling, training, etc compatible with CUDA, where everything is much faster.
-- Metal acceleration for forward inference, forward loss, and sampling. Gradients (with Zygote) fail. Sampling works, but is slower with Metal than with CPU.
+- On Apple GPUs, load Metal before moving the model and inputs to the GPU. The [Metal checks](docs/metal-spike/report.md) cover attention gradients and LoRA training. The [Qwen2.5-7B example](docs/metal-spike/qwen7b-lora/README.md) includes a checkpoint reload test.
 
 
 ## Samplers
@@ -89,37 +89,47 @@ This strategy can be extended to force the model outputs to follow specific form
 
 ## Finetuning
 
-Often we want to adjust model parameters to better fit our specific use case, by further training the model on a new dataset. This can be done on all the model weights, but we also provide low-rank (via LoRA) finetuning.
+By default, Flux trains the query and value projections in each block. Adding low-rank adapters (LoRA) to both projections limits updates to the adapter matrices. The example uses one short conversation so you can see the output change over five updates.
 
 ```julia
 using Jjama3, JSON3, Flux
+import HuggingFaceTokenizers
 
+# Load the configuration and tokenizer from the same checkpoint.
 config = JSON3.read(read("SmolLM2-360M-Instruct/config.json", String))
 tkn = HuggingFaceTokenizers.from_file(HuggingFaceTokenizers.Tokenizer, "SmolLM2-360M-Instruct/tokenizer.json")
 eos = encode(tkn, "<|im_end|>")[end]
 
-#Add LoRA to Q and V matrices when loading the model
+# Attach rank-64 adapters to the query and value projections.
 model = load_llama3_from_safetensors("SmolLM2-360M-Instruct/model.safetensors", config,
                                         add_lora_to = [:Q, :V], lora_dim = 64)
 
-#See how the model answers before finetuning
+# Record a response before the first update.
 prompt = smollm2_assistant_prompt(tkn, "What language is the best for deep learning?");
 generate(model, prompt, max_new_tokens=50, tokenizer_for_printing=tkn, end_token = eos);
 
-#Set up a single, very silly, training example to finetune on
+# Keep the role delimiters when combining the prompt and completion.
 ugh = "Ugh, bruh, what a stupid question.<|im_end|>"
 trainsample = decode(tkn, prompt, skip_special_tokens = false) * ugh;
 train_toks = encode(tkn, trainsample);
 
-#Set up the optimizer
+# Initialize AdamW for the trainable adapter matrices.
 opt_state = Flux.setup(AdamW(0.001f0), model);
 
-#Train for 5 steps, monitoring the model's output as it tunes
+# Shift the targets by one token and keep the single batch column.
+inputs = train_toks[1:end-1, :]
+targets = train_toks[2:end, :]
+
+# Evaluate the same prompt after each of five updates.
 for i in 1:5
+
+    # Differentiate with respect to the model and update the trainable weights.
     grads = Flux.gradient(model) do m
-        forward_loss(m, train_toks[1:end-1,:], train_toks[2:end,:])
+        forward_loss(m, inputs, targets)
     end
-    Flux.update!(opt_state, model, grads[1])
+    Flux.update!(opt_state, model, only(grads))
+
+    # Show the response after the current update.
     println(i)
     generate(model, prompt,
             max_new_tokens=50,
@@ -128,7 +138,7 @@ for i in 1:5
     println()
 end
 
-#Ask the model an unrelated question to see how stupid we've made the model. Try this a few times.
+# Check how training on one conversation affects an unrelated question.
 prompt = smollm2_assistant_prompt(tkn, "Explain how tides work?");
 generate(model, prompt,
         max_new_tokens=500,
@@ -150,7 +160,7 @@ You might also need to install `cuDNN` and run `using cuDNN` on some systems.
 For sampling, you can pass `device = gpu` to the `generate` function:
 
 ```julia
-#Put the model on the GPU
+# Move model parameters and input batches to the same device.
 model = gpu(model)
 
 prompt = smollm2_assistant_prompt(tkn,"Tell me the two worst things about Python.")
@@ -158,7 +168,7 @@ generate(model, prompt,
         max_new_tokens=500,
         tokenizer_for_printing=tkn,
         end_token = encode(tkn, "<|im_end|>")[end],
-        device = gpu); #Note the device keyword
+        device = gpu);  # Transfer each new token batch to the GPU.
 ```
 
 And if you're training, the data needs to be on the GPU:

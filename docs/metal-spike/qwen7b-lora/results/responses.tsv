@@ -1,0 +1,27 @@
+split	ticket	expected	before	after	before_exact	after_exact
+train	Pkg.add fails to install a dependency.	red	"red"	"red"	true	true
+train	How do I read a CSV file into a DataFrame?	green	"green"	"green"	true	true
+train	How do I add a legend to my scatter plot?	blue	"green"	"blue"	false	true
+train	I need to pin a library to a specific version.	red	"green"	"red"	false	true
+train	The table I loaded has no column names.	green	"blue"	"green"	false	true
+train	How can I change the color of a plotted line?	blue	"green"	"blue"	false	true
+train	Pkg.instantiate cannot resolve my project environment.	red	"red"	"red"	true	true
+train	My input file uses tabs instead of commas.	green	"red"	"green"	false	true
+train	The axis labels are cut off in my figure.	blue	"red"	"blue"	false	true
+train	How do I update the packages in Project.toml?	red	"green"	"red"	false	true
+train	I want to import a spreadsheet into Julia.	green	"green"	"green"	true	true
+train	Can I save a histogram as a PNG?	blue	"green"	"blue"	false	true
+train	How can I activate an isolated package environment?	red	"green"	"red"	false	true
+train	CSV.read turns empty fields into strings.	green	"red"	"green"	false	true
+train	How do I draw a curve on logarithmic axes?	blue	"green"	"blue"	false	true
+test	The first few rows are comments. Can I skip them when parsing my file?	green	"green"	"green"	true	true
+test	Two dependencies require incompatible versions. What can I do?	red	"red"	"red"	true	true
+test	I want to overlay a dashed trend line on my data points.	blue	"green"	"blue"	false	true
+test	Can I arrange several charts side by side?	blue	"green"	"blue"	false	true
+test	How do I load a semicolon-delimited text table?	green	"red"	"green"	false	true
+test	How do I remove an unused package from my project?	red	"red"	"red"	true	true
+test	Which command creates a new Julia environment in this folder?	red	"green"	"red"	false	true
+test	My tick marks overlap when I rotate the horizontal labels.	blue	"red"	"green"	false	false
+test	How can I bring the second sheet of an Excel workbook into a DataFrame?	green	"green"	"green"	true	true
+control	What is the capital of France? Reply with only the city name.	Paris	"Paris"	"Paris"	true	true
+control	What is six times seven? Reply with the number only.	42	"42"	"42"	true	true

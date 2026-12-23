@@ -1,29 +1,67 @@
 module MetalExt
 
-# See https://github.com/FluxML/NNlib.jl/pull/614
+# Specialize the attention rules and batched products for device arrays.
+using Metal  # MtlArray storage and Metal Performance Shaders
+using NNlib  # Batched multiplication and transpose
+import Jjama3
+import ChainRulesCore: rrule, unthunk, AbstractZero, NoTangent, ZeroTangent
 
-# Note: Metal speeds things up a little for forward inference and forward_loss calls, but is VERY slow for sampling.
-# It seems that each single Metal call has some constant overhead that kills it.
+function metal_attention_rule(f, q::MtlArray{T,3}, k, v, mask, head_dim; kwargs...) where T
 
-using Metal, NNlib
+    # Select the generic attention rule explicitly to avoid dispatching back to this extension.
+    signature = Tuple{typeof(f), AbstractArray{T}, AbstractArray{T},
+                      AbstractArray{T}, AbstractArray{T}, Int}
+    output, back = invoke(rrule, signature, f, q, k, v, mask, head_dim; kwargs...)
 
-function NNlib.batched_mul(a::MtlArray, b::MtlArray)
-    a_shape = size(a)
-    b_shape = size(b)
-    a_reshaped = reshape(a, a_shape[1], a_shape[2], :)
-    b_reshaped = reshape(b, b_shape[1], b_shape[2], :)
-    res = Metal.zeros(a_shape[1], b_shape[2], size(a_reshaped)[3])
-    Metal.MPS.matmul!(res, a_reshaped,b_reshaped)
-    return reshape(res, a_shape[1], b_shape[2], a_shape[3:end]...)
+    # Evaluate Zygote's deferred derivative once before matrix products or chunk views.
+    function metal_pullback(doutput)
+
+        # Resolve a deferred derivative on the device before inspecting its type.
+        dy = unthunk(doutput)
+
+        # Only the query, key and value have gradients. Skip all products for zero input.
+        if dy isa AbstractZero
+            return NoTangent(), ZeroTangent(), ZeroTangent(), ZeroTangent(), NoTangent(), NoTangent()
+        end
+        return back(dy)
+    end
+    return output, metal_pullback
 end
 
+# Restrict the standard attention rule to Metal query, key and value tensors.
+function rrule(f::typeof(Jjama3.sdpa), q::MtlArray{T,3}, k::MtlArray{T,3},
+               v::MtlArray{T,3}, mask::AbstractArray{T}, head_dim::Int) where T
+    return metal_attention_rule(f, q, k, v, mask, head_dim)
+end
+
+# Preserve the caller's query chunk size in the chunked attention rule.
+function rrule(f::typeof(Jjama3.querychunked_sdpa), q::MtlArray{T,3}, k::MtlArray{T,3},
+               v::MtlArray{T,3}, mask::AbstractArray{T}, head_dim::Int; kwargs...) where T
+    return metal_attention_rule(f, q, k, v, mask, head_dim; kwargs...)
+end
+
+function NNlib.batched_mul(a::MtlArray, b::MtlArray)
+
+    # MPS takes a single batch axis. Flatten all axes after the matrix dimensions.
+    rows, cols = size(a, 1), size(b, 2)
+    left = reshape(a, rows, size(a, 2), :)
+    right = reshape(b, size(b, 1), cols, :)
+
+    # Restore the original head and batch axes after the device product.
+    result = Metal.zeros(rows, cols, size(left, 3))
+    Metal.MPS.matmul!(result, left, right)
+    return reshape(result, rows, cols, size(a)[3:end]...)
+end
+
+# Materialize the permutation so subsequent products receive Metal buffers.
 function NNlib.PermutedDimsArray(a::MtlArray, perm)
     return permutedims(a, perm)
 end
 
 function NNlib.batched_transpose(a::MtlArray)
-    dims = size(a)
-    return permutedims(a, (2,1,3:length(dims)...))
+
+    # Swap matrix axes without reordering the independent products.
+    return permutedims(a, (2, 1, 3:ndims(a)...))
 end
 
 end

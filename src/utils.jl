@@ -1,272 +1,212 @@
-#Trivial Char tokenizers:
-encode(chars::Vector{Char}, str::String) = [findfirst(==(c), chars) for c in str]
-decode(chars::Vector{Char}, enc::Vector{Int}; skip_special_tokens=false) = String([chars[i] for i in enc])
+"""
+    encode(chars::Vector{Char}, text::String)
+    encode(tokenizer, text; kwargs...)
 
-#For training:
-function pad_and_batch(seqs, pad_token)
-    max_len = maximum(length.(seqs))
-    padded = [vcat(s, fill(pad_token, max_len - length(s))) for s in seqs]
-    cat(padded..., dims = 2)
+Return one-based token IDs for `text`. With a character vocabulary, each
+character maps to its first position in `chars`. An unknown character
+produces `nothing`. Check that all characters are present before passing
+the result to a model.
+
+Import HuggingFaceTokenizers to enable the second form for its `Tokenizer`.
+The extension forwards keywords such as `add_special_tokens=false` to
+the tokenizer and adds one to each returned ID. Use [`decode`](@ref)
+to convert Jjama3 IDs back to text.
+
+```jldoctest
+julia> encode(collect("abc"), "cab") == [3, 1, 2]
+true
+```
+"""
+encode(chars::Vector{Char}, text::String) = [findfirst(==(c), chars) for c in text]
+
+"""
+    decode(chars::Vector{Char}, ids::Vector{Int}; skip_special_tokens=false)
+    decode(tokenizer, ids; kwargs...)
+
+Convert one-based token IDs to a string. With a character vocabulary each ID
+indexes `chars` directly, so an out-of-range ID raises a `BoundsError`.
+There are no special characters to skip in this form.
+
+For a HuggingFaceTokenizers `Tokenizer`, import HuggingFaceTokenizers first.
+The extension subtracts one from each ID and forwards keywords to the
+tokenizer. Pass `skip_special_tokens=false` to keep chat delimiters.
+See also [`encode`](@ref).
+
+```jldoctest
+julia> decode(collect("abc"), [3, 1, 2])
+"cab"
+```
+"""
+function decode(chars::Vector{Char}, ids::Vector{Int}; skip_special_tokens=false)
+
+    # A character vocabulary has no separate control-token table.
+    return String([chars[i] for i in ids])
 end
 
+"""
+    pad_and_batch(seqs, pad_token)
 
-#https://www.llama.com/docs/model-cards-and-prompt-formats/llama3_2/
-function llama3_instruct_prompt(tokenizer,system_prompt, user_prompt)
-    str = """<|start_header_id|>system<|end_header_id|>
+Stack a nonempty collection of token vectors as columns, in input order.
+Right-pad shorter sequences with `pad_token` to the longest sequence
+length. The result has shape `(longest_length, number_of_sequences)`.
+The original vectors are unchanged.
+
+Choose a valid vocabulary ID for padding. This function supplies no loss
+mask. To exclude padded targets, pass weights to [`forward_loss`](@ref).
+
+```jldoctest
+julia> pad_and_batch([[2, 3], [4]], 1) == [2 4; 3 1]
+true
+```
+"""
+function pad_and_batch(seqs, pad_token)
+
+    # Append padding only after the last real token of each sequence.
+    max_len = maximum(length.(seqs))
+    padded = [vcat(s, fill(pad_token, max_len - length(s))) for s in seqs]
+    return cat(padded...; dims=2)
+end
+
+"""
+    llama3_instruct_prompt(tokenizer, system_prompt, user_prompt)
+
+Encode one Llama 3 instruction turn as a vector of one-based IDs. Supply
+a tokenizer that recognizes the Llama header and end-of-turn tokens and
+two strings containing the system instructions and the user message.
+The template inserts both messages verbatim and ends with the assistant
+header, ready for [`generate`](@ref).
+
+For example, `llama3_instruct_prompt(tkn, "Answer briefly.", "What is ice?")`
+uses a custom instruction. The tokenizer controls beginning-of-text handling.
+Use [`llama3_assistant_prompt`](@ref) for the built-in instruction.
+"""
+function llama3_instruct_prompt(tokenizer, system_prompt, user_prompt)
+
+    # Preserve the exact line breaks between Llama headers and message text.
+    text = """<|start_header_id|>system<|end_header_id|>
 $system_prompt
 <|eot_id|><|start_header_id|>user<|end_header_id|>
 
 $(user_prompt)<|eot_id|><|start_header_id|>assistant<|end_header_id|>"""
-    return encode(tokenizer, str)
+    return encode(tokenizer, text)
 end
 
 """
-    generate(model, prompt, max_new_tokens=100, encoder_for_printing=tkn)
+    llama3_assistant_prompt(tokenizer, prompt)
 
-Format a prompt for use with Llama3.2's instruction format, with a simple "You are a helpful assistant" system prompt.
-
-    prompt = assistant_prompt(tkn, "What is the capital of France?")
-    generate(model, prompt, max_new_tokens=100, encoder_for_printing=tkn)
+Return the one-based IDs for one Llama 3 user message with the system
+instruction “You are a helpful assistant” and an open assistant header.
+Use a tokenizer with Llama 3 special tokens and a string `prompt`.
+For example, `llama3_assistant_prompt(tkn, "What is ice?")` prepares
+input for [`generate`](@ref). Use [`llama3_instruct_prompt`](@ref)
+to change the system message.
 """
-llama3_assistant_prompt(tokenizer, prompt) = llama3_instruct_prompt(tokenizer,"\nYou are a helpful assistant\n", prompt);
+function llama3_assistant_prompt(tokenizer, prompt)
 
+    # The surrounding newlines are part of the original template.
+    return llama3_instruct_prompt(tokenizer, "\nYou are a helpful assistant\n", prompt)
+end
+
+"""
+    smollm2_instruct_prompt(tokenizer, system_prompt, user_prompt)
+
+Return one-based IDs for a SmolLM2 chat turn. Use a tokenizer that recognizes
+`<|im_start|>` and `<|im_end|>`. The two message strings are inserted
+verbatim. The system and user messages each end with a turn marker, and
+the assistant header ends with a newline ready for generation.
+
+For example, `smollm2_instruct_prompt(tkn, "Answer briefly.", "What is ice?")`
+sets a custom instruction. For generation, use the last ID from
+`encode(tkn, "<|im_end|>")` as the stop token.
+"""
 function smollm2_instruct_prompt(tokenizer, system_prompt, user_prompt)
-    str = """<|im_start|>system\n$(system_prompt)<|im_end|>\n<|im_start|>user\n$(user_prompt)<|im_end|>\n<|im_start|>assistant\n"""
-    return encode(tokenizer, str)
+
+    # Leave the assistant message open so the first prediction starts its content.
+    text = "<|im_start|>system\n$system_prompt<|im_end|>\n" *
+           "<|im_start|>user\n$user_prompt<|im_end|>\n" *
+           "<|im_start|>assistant\n"
+    return encode(tokenizer, text)
 end
 
-smollm2_assistant_prompt(tokenizer, prompt) = smollm2_instruct_prompt(tokenizer, "You are a helpful AI assistant named SmolLM, trained by Hugging Face", prompt);
-
 """
-    model = load_llama3_from_safetensors(model_weight_paths, config)
+    smollm2_assistant_prompt(tokenizer, prompt)
 
-Load a Llama3 model from a set of Huggingface safetensors files, and the config.json file.
-Important note: Huggingface uses a different RoPE convention than other implementations,
-so if you're loading weights from a different source, you might get very poor model performance.
+Encode a user message string with SmolLM2's default system instruction,
+“You are a helpful AI assistant named SmolLM, trained by Hugging Face”.
+The tokenizer must recognize SmolLM2's chat delimiters. The returned
+one-based ID vector ends at the start of the assistant response.
 
-    using JSON3
-    config = JSON3.read(read("Llama3_2_1B_instruct/config.json", String))
-    model_weight_paths = ["Llama3_2_1B_instruct/model.safetensors"] #Can be an array of paths if the model is split across multiple files
-    model = load_llama3_from_safetensors(model_weight_paths, config)
+Pass `smollm2_assistant_prompt(tkn, "What is ice?")` to [`generate`](@ref)
+or use [`smollm2_instruct_prompt`](@ref) to supply your own instruction.
 """
-function load_llama3_from_safetensors(
-    paths::Vector{String}, config;
-    T = Float32, add_lora_to = Symbol[], lora_dim = 0,
-)
-    config = Dict(config) #Just in case the user passed eg. a JSON3.Object
-    #@assert config[:rope_scaling][:rope_type] == "llama3"
-    #@assert config[:rope_scaling][:low_freq_factor] == 1
-    #@assert config[:rope_scaling][:high_freq_factor] == 4
-    #@assert config[:rope_scaling][:original_max_position_embeddings] == 8192
+function smollm2_assistant_prompt(tokenizer, prompt)
 
-    # Create model with config parameters from the JSON
-    scale_factor = 1f0
-    if haskey(config, :rope_scaling)
-        if !isnothing(config[:rope_scaling])
-            scale_factor = config[:rope_scaling][:factor]
-        end
-    end
-    if config[:model_type] == "qwen2"
-        qkv_bias = true
-    else
-        qkv_bias = false
-    end
-    model = Transformer(
-        config[:vocab_size],                        # vocab_size
-        config[:hidden_size],                       # dim (hidden_size)
-        config[:num_hidden_layers],                 # n_layers (num_hidden_layers)
-        config[:num_attention_heads],               # n_heads (num_attention_heads)
-        config[:num_key_value_heads],               # n_kv_heads (num_key_value_heads)
-        config[:max_position_embeddings],           # max_seq_len (max_position_embeddings)
-        config[:intermediate_size],                 # ff_hidden_dim
-        qkv_bias = qkv_bias,                        # qkv_bias
-        norm_eps=T(config[:rms_norm_eps]),          # rms_norm_eps
-        rope_theta=T(config[:rope_theta]),          # rope_theta
-        use_scaled_rope=true,                       # Using scaled RoPE based on the config
-        scale_factor=scale_factor                   # scale_factor
-    )
-    
-    for path in paths # Process one file at a time
-        weights = load_safetensors(path)
-        if (haskey(weights, "lm_head.weight") && (config[:tie_word_embeddings]))
-            error("tie_word_embeddings was true, but lm_head.weight was present.")
-        end
-        if haskey(weights, "model.embed_tokens.weight")
-            model.tok_embeddings.weight .= weights["model.embed_tokens.weight"]'
-            if config[:tie_word_embeddings]
-                model.output.weight .= weights["model.embed_tokens.weight"]
-            end
-        end
-        if haskey(weights, "lm_head.weight")
-            model.output.weight .= weights["lm_head.weight"]
-        end
-        if haskey(weights, "model.norm.weight")
-            model.norm.weight .= weights["model.norm.weight"]
-        end
-        
-        n_layers = length(model.layers)
-        for i in 0:(n_layers-1)
-            prefix = "model.layers.$i"
-            layer = model.layers[i+1]
-  
-            if haskey(weights, "$prefix.self_attn.q_proj.weight")
-                layer.attention.wq.weight .= weights["$prefix.self_attn.q_proj.weight"]
-            end
-            if haskey(weights, "$prefix.self_attn.k_proj.weight")
-                layer.attention.wk.weight .= weights["$prefix.self_attn.k_proj.weight"]
-            end
-            if haskey(weights, "$prefix.self_attn.v_proj.weight")
-                layer.attention.wv.weight .= weights["$prefix.self_attn.v_proj.weight"]
-            end
-            if haskey(weights, "$prefix.self_attn.o_proj.weight")
-                layer.attention.wo.weight .= weights["$prefix.self_attn.o_proj.weight"]
-            end
-
-            if haskey(weights, "$prefix.self_attn.q_proj.bias")
-                layer.attention.wq.bias .= weights["$prefix.self_attn.q_proj.bias"]
-            end
-            if haskey(weights, "$prefix.self_attn.k_proj.bias")
-                layer.attention.wk.bias .= weights["$prefix.self_attn.k_proj.bias"]
-            end
-            if haskey(weights, "$prefix.self_attn.v_proj.bias")
-                layer.attention.wv.bias .= weights["$prefix.self_attn.v_proj.bias"]
-            end
-            
-            if haskey(weights, "$prefix.mlp.gate_proj.weight")
-                layer.feed_forward.w1.weight .= weights["$prefix.mlp.gate_proj.weight"]
-            end
-            if haskey(weights, "$prefix.mlp.down_proj.weight")
-                layer.feed_forward.w2.weight .= weights["$prefix.mlp.down_proj.weight"]
-            end
-            if haskey(weights, "$prefix.mlp.up_proj.weight")
-                layer.feed_forward.w3.weight .= weights["$prefix.mlp.up_proj.weight"]
-            end
-            
-            if haskey(weights, "$prefix.input_layernorm.weight")
-                layer.attention_norm.weight .= weights["$prefix.input_layernorm.weight"]
-            end
-            if haskey(weights, "$prefix.post_attention_layernorm.weight")
-                layer.ffn_norm.weight .= weights["$prefix.post_attention_layernorm.weight"]
-            end
-        end
-        
-        weights = nothing
-        GC.gc()
-    end
-
-    if !isempty(add_lora_to)
-        if :Q in add_lora_to
-            for layer in model.layers
-                layer.attention.wq = LoRADense(layer.attention.wq, lora_dim)
-            end
-        end
-        if :K in add_lora_to
-            for layer in model.layers
-                layer.attention.wk = LoRADense(layer.attention.wk, lora_dim)
-            end
-        end
-        if :V in add_lora_to
-            for layer in model.layers
-                layer.attention.wv = LoRADense(layer.attention.wv, lora_dim)
-            end
-        end
-        if :O in add_lora_to
-            for layer in model.layers
-                layer.attention.wo = LoRADense(layer.attention.wo, lora_dim)
-            end
-        end
-        if :w1 in add_lora_to
-            for layer in model.layers
-                layer.feed_forward.w1 = LoRADense(layer.feed_forward.w1, lora_dim)
-            end
-        end
-        if :w2 in add_lora_to
-            for layer in model.layers
-                layer.feed_forward.w2 = LoRADense(layer.feed_forward.w2, lora_dim)
-            end
-        end
-        if :w3 in add_lora_to
-            for layer in model.layers
-                layer.feed_forward.w3 = LoRADense(layer.feed_forward.w3, lora_dim)
-            end
-        end
-    end
-    return model
+    # Use the same role delimiters as a turn with a custom instruction.
+    system = "You are a helpful AI assistant named SmolLM, trained by Hugging Face"
+    return smollm2_instruct_prompt(tokenizer, system, prompt)
 end
 
-load_llama3_from_safetensors(path::String, config; T = Float32, kwargs...) = load_llama3_from_safetensors([path], config; T = T, kwargs...)
-
-
 """
-    sampler = structured_choice(choices, vocab::Vector{String}, end_token::Int; sampler = logits -> argmax_sampler(logits))
+    structured_choice(choices::Vector{String}, vocab::Vector{String}, end_token::Int;
+                      sampler=argmax_sampler, device=identity)
 
-Return a function that can be passed into generate as a sampler, which will sample from the given choices. Handles the case where the choices are made up of multiple tokens.
-`vocab` is an array of the tokens as strings, in their order in the tokenizer. `sampler` is a function that takes the logits (here including those masked with -Inf) and returns a sample from them. Defaults to argmax.
+Build a stateful sampler for one call to [`generate`](@ref). Supply allowed
+answers as strings, `vocab[i]` as the decoded text of one-based token `i`,
+and the same stop ID used for generation. Each choice must be expressible
+as a concatenation of vocabulary entries.
 
-Example:
-```julia
-config = JSON3.read(read("SmolLM2-1.7B-Instruct/config.json", String))
-model = load_llama3_from_safetensors("SmolLM2-1.7B-Instruct/model.safetensors", config)
-tkn = tokenizer_from_file(Tokenizer, "SmolLM2-1.7B-Instruct/tokenizer.json")
+Each call masks incompatible logits with `-Inf` and passes the resulting
+vector to `sampler`. The default selects a maximum. The chosen text is
+removed from all matching choices. The sampler returns `end_token` when no
+text remains. If one answer is a prefix of another, the longer answer can
+still continue. Empty vocabulary entries are ignored. The sampler does not
+backtrack and raises `ArgumentError` if no token can extend a remaining answer.
 
-question = "In a Bayesian model, what do we call the probability distribution of parameters given the data?"
-choices = ["Prior", "Likelihood", "Marginal Likelihood", "Evidence", "Posterior"]
+The mask is applied in place after `device` converts the logits. With
+`identity` this changes the supplied vector. For GPU generation, use
+`device=Flux.cpu` here and `device=Flux.gpu` in `generate`. Construct a
+fresh sampler for each answer.
 
-vocab = [decode(tkn, [i], skip_special_tokens = false) for i in 1:49152]
-eos = encode(tkn, "<|im_end|>")[end]
-prompt = smollm2_instruct_prompt(tkn, "You are an expert in Statistics and Probability Theory who answers questions in as few words as possible.",question)
-generate(model, prompt, max_new_tokens=100, tokenizer_for_printing=tkn, end_token = eos, sampler = structured_choice(choices, vocab, eos));
+```jldoctest
+julia> pick = structured_choice(["cat", "car"], ["ca", "t", "r", "<end>"], 4);
+
+julia> [pick(Float32[0, 2, 1, 3]) for _ in 1:3]
+3-element Vector{Int64}:
+ 1
+ 2
+ 4
 ```
-
-If you want to run the model on the GPU, then you need to pass `device = gpu` to the `generate` function, and `device = cpu` to the `structured_choice` function.
 """
-function structured_choice(choices::Vector{String}, vocab::Vector{String}, end_token::Int; sampler = logits -> argmax_sampler(logits), device = identity)
-    remaining_choices = copy(choices)
+function structured_choice(choices::Vector{String}, vocab::Vector{String}, end_token::Int;
+                           sampler=argmax_sampler, device=identity)
+
+    # Each generation needs its own set of unfinished answer suffixes.
+    remaining = copy(choices)
+
+    # Accept only tokens that can extend at least one remaining answer.
     function choice_sampler(logits)
-        logits = device(logits)
-        if length(remaining_choices) == 0 || maximum(length.(remaining_choices)) == 0
+
+        # Once all matching suffixes are empty, emit the caller's stop token.
+        if all(isempty, remaining)
             return end_token
         end
-        mask = zeros(Bool, length(vocab))
-        for i in 1:length(vocab)
-            for choice in remaining_choices
-                if startswith(choice, vocab[i])
-                    mask[i] = true
-                end
-            end
+
+        # Compare decoded text on the CPU and exclude tokens that make no progress.
+        scores = device(logits)
+        allowed = falses(length(vocab))
+        for (i, piece) in enumerate(vocab)
+            allowed[i] = !isempty(piece) && any(s -> startswith(s, piece), remaining)
         end
-        logits[.!mask] .= -Inf
-        next_token = sampler(logits)
-        next_token_str = vocab[next_token]
-        remaining_choices = [choice[length(next_token_str)+1:end] for choice in remaining_choices if startswith(choice, next_token_str)]
-        return next_token
+
+        # Fail before sampling if every vocabulary entry would be masked out.
+        any(allowed) || throw(ArgumentError("No vocabulary token matches the remaining choices."))
+        scores[.!allowed] .= -Inf
+
+        # chopprefix removes the selected text at a valid UTF-8 character boundary.
+        token = sampler(scores)
+        piece = vocab[token]
+        remaining = [String(chopprefix(s, piece)) for s in remaining if startswith(s, piece)]
+        return token
     end
     return choice_sampler
-end
-
-
-function export_model(model, output_path; type_convert = identity)
-    weights = Dict{String,AbstractArray}()
-    weights["model.embed_tokens.weight"] = type_convert(model.tok_embeddings.weight')
-    weights["lm_head.weight"] = type_convert(model.output.weight)
-    weights["model.norm.weight"] = type_convert(model.norm.weight)
-    for (i, layer) in enumerate(model.layers)
-        prefix = "model.layers.$(i-1)"
-        weights["$prefix.self_attn.q_proj.weight"] = type_convert(layer.attention.wq.weight)
-        weights["$prefix.self_attn.k_proj.weight"] = type_convert(layer.attention.wk.weight)
-        weights["$prefix.self_attn.v_proj.weight"] = type_convert(layer.attention.wv.weight)
-        weights["$prefix.self_attn.o_proj.weight"] = type_convert(layer.attention.wo.weight)
-        if layer.attention.wq.bias
-            weights["$prefix.self_attn.q_proj.bias"] = type_convert(layer.attention.wq.bias)
-            weights["$prefix.self_attn.k_proj.bias"] = type_convert(layer.attention.wk.bias)
-            weights["$prefix.self_attn.v_proj.bias"] = type_convert(layer.attention.wv.bias)
-        end
-        weights["$prefix.mlp.gate_proj.weight"] = type_convert(layer.feed_forward.w1.weight)
-        weights["$prefix.mlp.down_proj.weight"] = type_convert(layer.feed_forward.w2.weight)
-        weights["$prefix.mlp.up_proj.weight"] = type_convert(layer.feed_forward.w3.weight)
-        weights["$prefix.input_layernorm.weight"] = type_convert(layer.attention_norm.weight)
-        weights["$prefix.post_attention_layernorm.weight"] = type_convert(layer.ffn_norm.weight)
-    end
-    SafeTensors.serialize(output_path, weights)
-    return nothing
 end
