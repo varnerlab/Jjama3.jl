@@ -1,8 +1,7 @@
 # Jjama3 - Hackable Llama3.1 and Llama3.2 (text) in Julia
 
-[![Dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://MurrellGroup.github.io/Jjama3.jl/dev/)
-[![Build Status](https://github.com/MurrellGroup/Jjama3.jl/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/MurrellGroup/Jjama3.jl/actions/workflows/CI.yml?query=branch%3Amain)
-[![Coverage](https://codecov.io/gh/MurrellGroup/Jjama3.jl/branch/main/graph/badge.svg)](https://codecov.io/gh/MurrellGroup/Jjama3.jl)
+[![CI](https://github.com/varnerlab/Jjama3.jl/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/varnerlab/Jjama3.jl/actions/workflows/CI.yml?query=branch%3Amain)
+[![Docs](https://github.com/varnerlab/Jjama3.jl/actions/workflows/Docs.yml/badge.svg?branch=main)](https://varnerlab.org/Jjama3.jl/)
 
 ## Latest
 
@@ -10,11 +9,12 @@
 
 ## Installation
 
-Add JSON3 for loading the configs, and the unregistered HuggingFaceTokenizers dependency for tokenization, in addition to Jjama3:
+In Julia's package mode, install this fork with JSON3 for reading model configurations and HuggingFaceTokenizers for the text examples.
+
 ```
 ] add JSON3
   add HuggingFaceTokenizers
-  add https://github.com/MurrellGroup/Jjama3.jl
+  add https://github.com/varnerlab/Jjama3.jl
 ```
 
 ## Quickstart

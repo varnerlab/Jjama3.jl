@@ -1,0 +1,47 @@
+name: Docs
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Keep two builds from updating the publishing branch at the same time.
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  docs:
+    name: Build and check the API reference
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: write
+      contents: write
+      pages: write
+      statuses: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1'
+      - uses: julia-actions/cache@v3
+      - name: Load this checkout into the documentation environment
+        shell: julia --project=docs --color=yes {0}
+        run: |
+          # Resolve Jjama3 from the checked-out source and install Documenter.
+          using Pkg
+          Pkg.instantiate()
+      - name: Run doctests and build the site
+        run: julia --project=docs --color=yes docs/make.jl
+        env:
+          GITHUB_TOKEN: ${{ github.ref == 'refs/heads/main' && secrets.GITHUB_TOKEN || '' }}
+
+      # A push made with GITHUB_TOKEN needs an explicit Pages build request.
+      - name: Publish gh-pages
+        if: github.ref == 'refs/heads/main' && github.repository == 'varnerlab/Jjama3.jl'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"

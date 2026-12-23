@@ -10,7 +10,7 @@ makedocs(;
     authors="murrellb <murrellb@gmail.com> and contributors",
     sitename="Jjama3.jl",
     format=Documenter.HTML(;
-        canonical="https://MurrellGroup.github.io/Jjama3.jl",
+        canonical="https://varnerlab.org/Jjama3.jl/",
         edit_link="main",
         assets=String[],
     ),
@@ -19,8 +19,15 @@ makedocs(;
     ],
 )
 
-# Documenter publishes only from a configured CI deployment.
-deploydocs(;
-    repo="github.com/MurrellGroup/Jjama3.jl",
-    devbranch="main",
-)
+# Serve Documenter's HTML directly from the root of the publishing branch.
+touch(joinpath(@__DIR__, "build", ".nojekyll"))
+
+# Local builds and pull requests run the same doctests without publishing.
+if get(ENV, "GITHUB_REF", "") == "refs/heads/main"
+    deploydocs(;
+        repo="github.com/varnerlab/Jjama3.jl",
+        devbranch="main",
+        branch="gh-pages",
+        versions=nothing,
+    )
+end
